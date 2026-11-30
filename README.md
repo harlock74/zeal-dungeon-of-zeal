@@ -52,6 +52,12 @@ Build from the project folder with the existing ZDE environment:
 ```sh
 zde cmake
 ```
+
+The build uses Zeal Archiver from ZDE and produces `bin/zdungeon` and
+`bin/zdungeon.zar`. Copy both files to the same
+directory on a Zeal drive with room for the package, and run `zdungeon` from
+that directory. For emulator autostart, put the archive at the HostFS root.
+
 ## Attribution
 
 Font, copied from MiniGolf's cells 16–41 and 6–15:

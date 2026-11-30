@@ -10,6 +10,7 @@ set(APP_NAME "zdungeon")
 set(target_name "zdungeon")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/bin)
 set(RUNTIME_ASSETS ${CMAKE_BINARY_DIR}/runtime/assets)
+set(ASSET_INDEX ${CMAKE_BINARY_DIR}/generated/asset_index.h)
 # Remove legacy test executables when upgrading an existing checkout.
 file(REMOVE "${CMAKE_CURRENT_LIST_DIR}/bin/zdungeon_boot"
     "${CMAKE_CURRENT_LIST_DIR}/bin/zdungeon_test")
@@ -31,11 +32,11 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 # -------------------------------
 set(ROOM_WALL_SOURCE "${CMAKE_BINARY_DIR}/generated/room_walls.c")
 set_source_files_properties(${ROOM_WALL_SOURCE} PROPERTIES GENERATED TRUE)
-set(GAME_SOURCES src/main.c src/game.c src/input.c src/video.c src/sound.c src/world.c
+set(GAME_SOURCES src/main.c src/game.c src/input.c src/video.c src/sound.c src/world.c src/assets.c
     ${ROOM_WALL_SOURCE})
 foreach(app zdungeon zdungeon_boot zdungeon_test)
     add_executable(${app} ${GAME_SOURCES})
-    target_include_directories(${app} PRIVATE src)
+    target_include_directories(${app} PRIVATE src "${CMAKE_BINARY_DIR}/generated")
     # Naked assembly and the installed SDK use SDCC's register ABI.
     target_compile_options(${app} PRIVATE --sdcccall 1)
     if(NOT app STREQUAL zdungeon)
@@ -58,8 +59,9 @@ zos_use(zgdk)
 find_package(ZGDK REQUIRED)
 zos_use(zvb)
 find_package(ZVB_SDK REQUIRED)
+find_package(ZAR CONFIG REQUIRED HINTS "$ENV{ZAR_PATH}/cmake")
 foreach(app zdungeon zdungeon_boot zdungeon_test)
-    target_link_libraries(${app} PUBLIC zvb_gfx zvb_sound core zgdk)
+    target_link_libraries(${app} PUBLIC zvb_gfx zvb_sound zar core zgdk)
 endforeach()
 
 # -------------------------------
@@ -73,6 +75,7 @@ add_custom_target(art_validate ALL
     VERBATIM)
 add_custom_target(sdk_room_sources
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/rooms.py --extract
+        --build-dir "${CMAKE_BINARY_DIR}"
     DEPENDS art_validate VERBATIM)
 set(SDK_ROOM_MAPS)
 foreach(floor RANGE 1 8)
@@ -107,8 +110,9 @@ foreach(layer RANGE 0 1)
 endforeach()
 add_custom_target(sdk_maps DEPENDS ${SDK_ROOM_MAPS} ${SDK_SPLASH_MAPS})
 add_custom_target(rooms ALL
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/rooms.py
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/splash.py
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/rooms.py --build-dir "${CMAKE_BINARY_DIR}"
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/splash.py --build-dir "${CMAKE_BINARY_DIR}"
+    BYPRODUCTS "${ROOM_WALL_SOURCE}"
     DEPENDS sdk_maps VERBATIM)
 
 # -------------------------------
@@ -121,7 +125,6 @@ gif2zeal(${target_name} FILES
     COLORS 16
 )
 add_dependencies(zdungeon_zdungeon_asset art_validate)
-# Keep the existing runtime paths; no game source/path changes are needed.
 add_custom_command(OUTPUT ${RUNTIME_ASSETS}/zdungeon.zts ${RUNTIME_ASSETS}/zdungeon.ztp
     COMMAND ${CMAKE_COMMAND} -E make_directory ${RUNTIME_ASSETS}
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -131,14 +134,16 @@ add_custom_command(OUTPUT ${RUNTIME_ASSETS}/zdungeon.zts ${RUNTIME_ASSETS}/zdung
     DEPENDS ${CMAKE_BINARY_DIR}/assets/zdungeon.zts ${CMAKE_BINARY_DIR}/assets/zdungeon.ztp
     VERBATIM)
 add_custom_target(art ALL DEPENDS ${RUNTIME_ASSETS}/zdungeon.zts ${RUNTIME_ASSETS}/zdungeon.ztp)
-# SDK copy_assets flattens basenames, so preserve the streamed rooms directory.
-add_custom_target(runtime_copy ALL
-    COMMAND ${CMAKE_COMMAND} -E rm -rf ${CMAKE_SOURCE_DIR}/bin/assets
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        ${RUNTIME_ASSETS} ${CMAKE_SOURCE_DIR}/bin/assets
+add_dependencies(art zdungeon_zdungeon_asset)
+add_custom_target(runtime_archive
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tools/pack_archive.py"
+        "${RUNTIME_ASSETS}" "${ZAR_DIR}/../zar.py"
+        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/zdungeon.zar" "${ASSET_INDEX}"
+    COMMAND ${CMAKE_COMMAND} -E rm -rf "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/assets"
+    BYPRODUCTS "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/zdungeon.zar" "${ASSET_INDEX}"
     DEPENDS art rooms VERBATIM)
 foreach(app zdungeon zdungeon_boot zdungeon_test)
-    add_dependencies(${app} art rooms)
+    add_dependencies(${app} runtime_archive)
 endforeach()
 
 # -------------------------------

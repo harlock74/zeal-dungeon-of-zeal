@@ -1,8 +1,6 @@
 #include <stdint.h>
 #include <string.h>
-#include <core.h>
-#include <zos_sys.h>
-#include <zos_vfs.h>
+#include "assets.h"
 #include "game.h"
 #include "input.h"
 #include "sound.h"
@@ -16,44 +14,20 @@ extern uint16_t test_clock(void);
 uint16_t room_load_max, floor_load_max;
 #endif
 static uint8_t header[8];
-static char filename[] = "assets/rooms/f1_r0_0.ztr";
-static uint8_t exact(zos_dev_t fd, void* target, uint16_t size)
-{
-    uint8_t* p = target;
-    uint16_t n;
-    while (size) {
-        n = size;
-        if (read(fd, p, &n) != ERR_SUCCESS || !n)
-            return 1;
-        p += n;
-        size -= n;
-    }
-    return 0;
-}
-static uint8_t scene_read(zos_dev_t fd, uint8_t floor, uint8_t room)
-{
-    if (exact(fd, header, 8)
-        || memcmp(header, "ZTR2", 4) || header[4] != 0
-        || header[5] != floor || header[6] != room || header[7] != 0)
-        return 1;
-    return exact(fd, room_tiles, 1200);
-}
 uint8_t world_load(uint8_t floor, uint8_t room)
 {
-    zos_dev_t fd;
     uint8_t failed;
 #ifdef ZDUNGEON_TEST
     uint16_t begin = test_clock(), elapsed;
 #endif
-    filename[14] = '1' + floor;
-    filename[17] = '0' + room / 3;
-    filename[19] = '0' + room % 3;
-    fd = open(filename, O_RDONLY);
-    if (fd < 0)
+    if (floor >= FLOOR_COUNT || room >= ROOMS_PER_FLOOR)
         return 1;
-    failed = scene_read(fd, floor, room);
-    close(fd);
+    failed = assets_unpack(ASSET_FLOOR_BASE + floor * ASSET_FLOOR_STRIDE + 1 + room,
+        header, sizeof(header), room_tiles, sizeof(room_tiles));
     if (failed)
+        return failed;
+    if (memcmp(header, "ZTR2", 4) || header[4] != 0
+        || header[5] != floor || header[6] != room || header[7] != 0)
         return 2;
     current_room = floor_rooms + room;
 #ifdef ZDUNGEON_TEST
@@ -65,31 +39,30 @@ uint8_t world_load(uint8_t floor, uint8_t room)
 }
 /* Title reuses the tile buffer and retains its own two legacy value records.
    The two value records contain kind7/8, cell x/y and digit width. */
-static zos_dev_t title_fd = -1;
+static zar_entry_t title_entry;
+static uint8_t title_pending;
 uint8_t world_splash(void)
 {
-    title_fd = open("assets/splash.ztr", O_RDONLY);
-    if (title_fd < 0)
+    title_pending = 0;
+    if (assets_find(ASSET_SPLASH, &title_entry))
         return 1;
-    if (exact(title_fd, header, 8) || memcmp(header, "ZTR1", 4)
+    if (title_entry.size != sizeof(header) + 2 * sizeof(room_tiles) + sizeof(solid)
+            + sizeof(title_objects)
+        || assets_read(&title_entry, header, sizeof(header)) || memcmp(header, "ZTR1", 4)
         || header[4] != 2 || header[5] != 255 || header[6] != 255 || header[7] != 2
-        || exact(title_fd, room_tiles, 1200) || exact(title_fd, solid, 125)
-        || exact(title_fd, title_objects, sizeof(title_objects))) {
-        close(title_fd);
-        title_fd = -1;
+        || assets_read(&title_entry, room_tiles, sizeof(room_tiles))
+        || assets_read(&title_entry, solid, sizeof(solid))
+        || assets_read(&title_entry, title_objects, sizeof(title_objects)))
         return 2;
-    }
+    title_pending = 1;
     return 0;
 }
 uint8_t world_splash_text(void)
 {
-    uint8_t failed;
-    if (title_fd < 0)
+    if (!title_pending)
         return 1;
-    failed = exact(title_fd, room_tiles, 1200);
-    close(title_fd);
-    title_fd = -1;
-    return failed ? 2 : 0;
+    title_pending = 0;
+    return assets_read(&title_entry, room_tiles, sizeof(room_tiles)) ? 2 : 0;
 }
 FloorRoom floor_rooms[9];
 static uint8_t floor_error(uint8_t error)
@@ -101,23 +74,17 @@ static uint8_t floor_error(uint8_t error)
 }
 uint8_t world_floor(uint8_t floor)
 {
-    static char path[] = "assets/rooms/f1.ztf";
-    zos_dev_t fd;
     uint8_t i, failed;
 #ifdef ZDUNGEON_TEST
     uint16_t begin = test_clock(), elapsed;
 #endif
-    path[14] = '1' + floor;
-    fd = open(path, O_RDONLY);
-    if (fd < 0)
+    if (floor >= FLOOR_COUNT)
         return floor_error(1);
-    failed = exact(fd, header, 4);
-    if (!failed && memcmp(header, "ZTF1", 4))
-        failed = 1;
-    if (!failed)
-        failed = exact(fd, floor_rooms, sizeof(floor_rooms));
-    close(fd);
+    failed = assets_unpack(ASSET_FLOOR_BASE + floor * ASSET_FLOOR_STRIDE, header, 4,
+        floor_rooms, sizeof(floor_rooms));
     if (failed)
+        return floor_error(failed);
+    if (memcmp(header, "ZTF1", 4))
         return floor_error(2);
     for (i = 0; i < 9; ++i)
         if (floor_rooms[i].count > 16)
