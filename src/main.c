@@ -4,6 +4,7 @@
 #include <zos_sys.h>
 #include <zos_vfs.h>
 #include <zvb_gfx.h>
+#include "assets.h"
 #include "game.h"
 #include "input.h"
 #include "sound.h"
@@ -306,6 +307,7 @@ static void asset_failure(uint8_t sound_ready)
 #endif
         sound_mute();
     }
+    assets_close();
     video_exit();
     write(DEV_STDOUT, message, &n);
     input_error_acknowledge();
@@ -435,6 +437,7 @@ int main(void)
 #endif
     sound_mute();
     input_end();
+    assets_close();
     video_exit();
     telemetry[63] = 1;
     exit_checkpoint();

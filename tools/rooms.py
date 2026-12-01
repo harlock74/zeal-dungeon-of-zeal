@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pack checked SDK tile layers with this game's collision and object records."""
+import argparse
 from pathlib import Path
-import json
 import sys
 import xml.etree.ElementTree as ElementTree
 
@@ -9,24 +9,26 @@ sys.dont_write_bytecode = True
 from validate_assets import read_rooms, room_error, dungeon_rooms, solid_tile_numbers
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-SDK_MAPS_DIR = PROJECT_ROOT / "build/maps"
-RUNTIME_DIR = PROJECT_ROOT / "build/runtime/assets/rooms"
 
 
-def pack_rooms(room_sources):
+def pack_rooms(room_sources, build_dir):
     """Pack ZTR2 room tiles and a generated wall table; ZTF1 is the sole gameplay object store."""
-    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
+    runtime_dir = build_dir / "runtime/assets/rooms"
+    runtime_dir.mkdir(parents=True, exist_ok=True)
     flags = bytearray(32)
     for tile in solid_tile_numbers():
         flags[tile // 8] |= 1 << (tile % 8)
-    generated = PROJECT_ROOT / "build/generated"
+    generated = build_dir / "generated"
     generated.mkdir(parents=True, exist_ok=True)
-    (generated / "room_walls.c").write_text(
+    walls = generated / "room_walls.c"
+    source = (
         '#include <stdint.h>\nconst uint8_t room_solid_tiles[32] = {'
         + ','.join(str(value) for value in flags) + '};\n')
+    if not walls.exists() or walls.read_text() != source:
+        walls.write_text(source)
     for (floor, room), data in sorted(room_sources.items()):
         map_name = Path(data["name"])
-        converted = (SDK_MAPS_DIR / map_name.with_suffix(".ztm")).read_bytes()
+        converted = (build_dir / "maps" / map_name.with_suffix(".ztm")).read_bytes()
         expected = bytes(
             255 if empty else tile
             for tile, empty in zip(data["tiles"], data["empty"])
@@ -48,7 +50,7 @@ def pack_rooms(room_sources):
         if derived != collision:
             room_error(data["name"], "stored tile numbers cannot reproduce solid properties")
         header = b"ZTR2" + bytes([0, floor, room, 0])
-        (RUNTIME_DIR / map_name.with_suffix(".ztr")).write_bytes(
+        (runtime_dir / map_name.with_suffix(".ztr")).write_bytes(
             header + tiles
         )
 
@@ -60,13 +62,18 @@ def pack_rooms(room_sources):
             index_data += bytes([len(objects)])
             index_data += b"".join(bytes(record) for record in objects)
             index_data += bytes((16 - len(objects)) * 4)
-        (RUNTIME_DIR / f"f{floor + 1}.ztf").write_bytes(index_data)
+        (runtime_dir / f"f{floor + 1}.ztf").write_bytes(index_data)
 
 
 def main():
-    if "--extract" in sys.argv:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build-dir", type=Path, default=PROJECT_ROOT / "build")
+    parser.add_argument("--extract", action="store_true")
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    if args.extract:
         # Room-local inputs for the existing SDK converter, generated only in build/.
-        directory = SDK_MAPS_DIR / "source"
+        directory = args.build_dir / "maps/source"
         directory.mkdir(parents=True, exist_ok=True)
         for name, root in dungeon_rooms().items():
             data = ElementTree.tostring(root, encoding="UTF-8", xml_declaration=True)
@@ -75,8 +82,8 @@ def main():
                 path.write_bytes(data)
         return
     rooms = read_rooms()
-    if "--check" not in sys.argv:
-        pack_rooms(rooms)
+    if not args.check:
+        pack_rooms(rooms, args.build_dir)
     print("Tiled room checks PASS: 72 playable sources, 8 floors; "
           "authoritative solid/door properties and typed objects.")
 

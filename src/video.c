@@ -7,6 +7,7 @@
 #include <zos_video.h>
 #include <zvb_gfx.h>
 #include <zvb_sprite.h>
+#include "assets.h"
 #include "game.h"
 #include "room_timing.h"
 #include "input.h"
@@ -133,7 +134,7 @@ static void clear_overlay(void) __naked
     );
 }
 gfx_sprite sprites[SPRITES];
-static uint8_t backing[1023], *buffer;
+static uint8_t* buffer;
 uint8_t asset_error;
 /* Two header rows, a transient pause span, and the bottom floor label. */
 static uint8_t ui[4][40], ui_build, ui_dirty, ui_valid, ui_last[6];
@@ -319,92 +320,67 @@ static void atlas_copy(void) __naked
             "de,(_upload_dst)\n ld bc,(_upload_count)\n ldir\n ld a,(_upload_bank)\n out "
             "(0xf3),a\n ld sp,(_upload_sp)\n ret");
 }
-static uint8_t load_file(const char* path, uint8_t palette)
+static uint8_t load_palette(void)
 {
-    zos_dev_t fd = open(path, O_RDONLY);
+    zar_entry_t entry;
+    if (assets_find(ASSET_PALETTE, &entry) || entry.size != 32
+        || assets_read(&entry, buffer, 32))
+        return 1;
+    upload(0x0e00, buffer, 32);
+    return 0;
+}
+static uint8_t load_tileset(void)
+{
+    zar_entry_t entry;
+    uint16_t left;
     uint32_t offset = 0;
     uint16_t n, i;
     uint8_t packed;
-    if (fd < 0)
+    if (assets_find(ASSET_TILESET, &entry) || !entry.size || entry.size > 32768U
+        || (entry.size & 127))
         return 1;
-    while (1) {
-        n = 256;
-        if (read(fd, buffer, &n) != ERR_SUCCESS) {
-            close(fd);
+    left = entry.size;
+    while (left) {
+        n = left > 256 ? 256 : left;
+        if (assets_read(&entry, buffer, n))
             return 2;
+        left -= n;
+        i = n;
+        while (i) {
+            packed = buffer[--i];
+            buffer[i * 2] = packed >> 4;
+            buffer[i * 2 + 1] = packed & 15;
         }
-        if (!n)
-            break;
-        if (n > 256) {
-            close(fd);
-            return 3;
-        }
-        if (palette) {
-            if (n != 32 || offset) {
-                close(fd);
-                return 3;
-            }
-            upload(0x0e00, buffer, n);
-            offset = n;
-        } else {
-            /* At most 256 expanded tiles. A 32-bit end offset also represents
-               exactly 64 KiB without wrapping to an empty atlas. */
-            if ((uint32_t)n * 2 > 65536UL - offset) {
-                close(fd);
-                return 3;
-            }
-            i = n;
-            while (i) {
-                packed = buffer[--i];
-                buffer[i * 2] = packed >> 4;
-                buffer[i * 2 + 1] = packed & 15;
-            }
-            i = 0;
-            while (i < n * 2) {
-                uint16_t within_bank = (uint16_t)offset & 0x3fff;
-                uint16_t remaining = n * 2 - i;
-                upload_count = 16384U - within_bank;
-                if (upload_count > remaining)
-                    upload_count = remaining;
-                atlas_bank = 68 + (uint8_t)(offset >> 14);
-                upload_dst = 0xc000U + within_bank;
-                upload_src = buffer + i;
-                atlas_copy();
-                offset += upload_count;
-                i += upload_count;
-            }
+        i = 0;
+        while (i < n * 2) {
+            uint16_t within_bank = (uint16_t)offset & 0x3fff;
+            uint16_t remaining = n * 2 - i;
+            upload_count = 16384U - within_bank;
+            if (upload_count > remaining)
+                upload_count = remaining;
+            atlas_bank = 68 + (uint8_t)(offset >> 14);
+            upload_dst = 0xc000U + within_bank;
+            upload_src = buffer + i;
+            atlas_copy();
+            offset += upload_count;
+            i += upload_count;
         }
     }
-    close(fd);
-    if (!palette && (offset & 255))
-        return 3; /* A truncated tile is not a usable atlas. */
-    return !offset;
+    return 0;
 }
 uint8_t video_init(void)
 {
     uint8_t i;
     gfx_sprite hidden = { 0, 0, 0, 0, 0 };
     memset(upload_stack, 0xa5, sizeof(upload_stack));
-    buffer = (uint8_t*)(((uintptr_t)backing + 511) & ~(uintptr_t)511);
+    buffer = assets_buffer();
     gfx_enable_screen(0);
     if (gfx_initialize(ZVB_CTRL_VID_MODE_GFX_640_8BIT, &video) != GFX_SUCCESS)
         return 1;
     video_ready = 1;
-    /* Installed games run from their package directory. Autostart has no
-       executable pathname in ZealOS, so use HostFS root only when the local
-       package is absent. After this selection every open is relative. */
-    {
-        zos_dev_t probe = open("assets/zdungeon.ztp", O_RDONLY);
-        if (probe >= 0)
-            close(probe);
-        else if (chdir("H:/") != ERR_SUCCESS)
-            return 2;
-    }
-    asset_error = load_file("assets/zdungeon.ztp", 1);
-    if (asset_error)
+    if (assets_open() || load_palette())
         return 2;
-    asset_error = load_file("assets/zdungeon.zts", 0);
-    if (asset_error)
+    if (load_tileset())
         return 3;
     for (i = 0; i < 128; ++i)
         gfx_sprite_render(&video, i, &hidden);
